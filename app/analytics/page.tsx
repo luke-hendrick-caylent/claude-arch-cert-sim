@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import { AnalyticsDashboard } from "@/components/analytics/analytics-dashboard";
 import { getAnalyticsData, type Period } from "@/lib/analytics";
+import { getUser } from "@/lib/user";
 
 const VALID_PERIODS: Period[] = ["1d", "7d", "30d", "60q", "300q", "all"];
 
@@ -17,6 +18,7 @@ export default async function AnalyticsPage({
 	await connection();
 	const { period: raw } = await searchParams;
 	const period = toPeriod(raw);
-	const data = getAnalyticsData(period);
-	return <AnalyticsDashboard data={data} period={period} />;
+	const examType = getUser()?.examType ?? "foundations";
+	const data = getAnalyticsData(period, examType);
+	return <AnalyticsDashboard data={data} period={period} examType={examType} />;
 }

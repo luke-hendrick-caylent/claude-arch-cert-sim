@@ -176,18 +176,21 @@ describe("fetchRandomQuestion", () => {
 		for (const mock of Object.values(mocks)) mock.mockReset();
 	});
 
-	it("delegates to getRandomPracticeQuestion with the given exclude list", async () => {
+	it("delegates to getRandomPracticeQuestion with the given exclude list and exam type", async () => {
 		mocks.getRandomPracticeQuestion.mockReturnValue(null);
 		const { fetchRandomQuestion } = await loadSubject();
-		await fetchRandomQuestion([1, 2, 3]);
-		expect(mocks.getRandomPracticeQuestion).toHaveBeenCalledWith([1, 2, 3]);
+		await fetchRandomQuestion([1, 2, 3], "professional");
+		expect(mocks.getRandomPracticeQuestion).toHaveBeenCalledWith(
+			[1, 2, 3],
+			"professional",
+		);
 	});
 
-	it("passes an empty array by default", async () => {
+	it("passes an empty array and undefined exam type by default", async () => {
 		mocks.getRandomPracticeQuestion.mockReturnValue(null);
 		const { fetchRandomQuestion } = await loadSubject();
 		await fetchRandomQuestion();
-		expect(mocks.getRandomPracticeQuestion).toHaveBeenCalledWith([]);
+		expect(mocks.getRandomPracticeQuestion).toHaveBeenCalledWith([], undefined);
 	});
 });
 

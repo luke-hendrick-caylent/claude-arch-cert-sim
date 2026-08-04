@@ -26,6 +26,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { fetchRandomQuestion, submitPracticeAnswer } from "@/app/actions";
 import { challengeQuestion } from "@/app/ai-tutor/actions";
 import { QuestionSkeleton } from "@/components/random-questions/question-skeleton";
+import type { ExamType } from "@/db/schema";
 import type {
 	Alternative,
 	AnswerResult,
@@ -36,6 +37,7 @@ import classes from "./timed-questions.module.css";
 
 interface TimedQuestionsProps {
 	initialQuestion: PracticeQuestion | null;
+	examType: ExamType;
 }
 
 function pad(n: number): string {
@@ -67,7 +69,10 @@ function choiceClassName(
 
 type Phase = "setup" | "active";
 
-export function TimedQuestions({ initialQuestion }: TimedQuestionsProps) {
+export function TimedQuestions({
+	initialQuestion,
+	examType,
+}: TimedQuestionsProps) {
 	const router = useRouter();
 	const [phase, setPhase] = useState<Phase>("setup");
 	const [limitMs, setLimitMs] = useState<number>(0);
@@ -193,11 +198,11 @@ export function TimedQuestions({ initialQuestion }: TimedQuestionsProps) {
 
 	function handleNext() {
 		startLoading(async () => {
-			let next = await fetchRandomQuestion(servedIds);
+			let next = await fetchRandomQuestion(servedIds, examType);
 			let nextServedIds = servedIds;
 
 			if (!next && servedIds.length > 0) {
-				next = await fetchRandomQuestion();
+				next = await fetchRandomQuestion([], examType);
 				nextServedIds = [];
 			}
 

@@ -38,18 +38,21 @@ import type {
 	Domain,
 	ExamGradeResult,
 	ExamQuestion,
+	ExamType,
 	Scenario,
 } from "@/lib/exam";
 import {
 	DOMAIN_CHECKPOINT_COUNT,
 	DOMAIN_HEADINGS,
-	EXAM_QUESTION_COUNT,
+	domainsForExamType,
+	EXAM_QUESTION_COUNT_BY_EXAM_TYPE,
 	SCENARIO_TITLES,
 } from "@/lib/exam-taxonomy";
 import classes from "./exam-simulator.module.css";
 
 interface ExamSimulatorProps {
 	initialQuestions: ExamQuestion[];
+	examType: ExamType;
 }
 
 type Phase = "setup" | "active" | "results";
@@ -74,7 +77,10 @@ function formatDurationShort(ms: number): string {
 	return `${m}m ${pad(s)}s`;
 }
 
-export function ExamSimulator({ initialQuestions }: ExamSimulatorProps) {
+export function ExamSimulator({
+	initialQuestions,
+	examType,
+}: ExamSimulatorProps) {
 	const [phase, setPhase] = useState<Phase>("setup");
 	const [limitMs, setLimitMs] = useState(0);
 
@@ -100,6 +106,15 @@ export function ExamSimulator({ initialQuestions }: ExamSimulatorProps) {
 		}
 		setSeconds(0);
 	}, [domain]);
+
+	// The global exam-type toggle can change while this page is mounted — a
+	// previously-selected domain from the other certification is no longer a
+	// valid choice, so fall back to "all" rather than leaving a stale value
+	// the domain picker's filtered options no longer contain.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: examType is intentionally the only dep — it's a trigger, not read in the body, and setDomain is a stable setter
+	useEffect(() => {
+		setDomain("all");
+	}, [examType]);
 
 	// Exam state
 	const [questions, setQuestions] = useState(initialQuestions);
@@ -215,7 +230,7 @@ export function ExamSimulator({ initialQuestions }: ExamSimulatorProps) {
 			const qs =
 				domain === "all"
 					? initialQuestions
-					: await fetchExamQuestions(domain, count);
+					: await fetchExamQuestions(examType, domain, count);
 			setQuestions(qs);
 			const simId = await startExamSimulation();
 			examSimulationIdRef.current = simId;
@@ -316,9 +331,9 @@ export function ExamSimulator({ initialQuestions }: ExamSimulatorProps) {
 
 	const DOMAIN_SELECT_DATA = [
 		{ value: "all", label: "Full exam (all domains)" },
-		...Object.entries(DOMAIN_HEADINGS).map(([slug, heading]) => ({
+		...domainsForExamType(examType).map((slug) => ({
 			value: slug,
-			label: heading,
+			label: DOMAIN_HEADINGS[slug],
 		})),
 	];
 
@@ -329,7 +344,7 @@ export function ExamSimulator({ initialQuestions }: ExamSimulatorProps) {
 
 	const questionCount =
 		domain === "all"
-			? EXAM_QUESTION_COUNT
+			? EXAM_QUESTION_COUNT_BY_EXAM_TYPE[examType]
 			: typeof checkpointCount === "number"
 				? checkpointCount
 				: DOMAIN_CHECKPOINT_COUNT;

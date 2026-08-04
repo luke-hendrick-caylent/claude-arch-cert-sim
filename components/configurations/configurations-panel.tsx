@@ -14,6 +14,7 @@ import {
 	Paper,
 	Progress,
 	ScrollArea,
+	SegmentedControl,
 	SimpleGrid,
 	Stack,
 	Text,
@@ -33,9 +34,15 @@ import {
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { resetUserDataAction } from "@/app/actions";
+import type { ExamType } from "@/db/schema";
 import type { QuestionCombo } from "@/lib/exam-taxonomy";
 import type { GenerationStatus } from "@/lib/question-generator";
 import classes from "./configurations-panel.module.css";
+
+const EXAM_TYPE_DATA = [
+	{ value: "foundations", label: "Foundations" },
+	{ value: "professional", label: "Professional" },
+];
 
 interface LogEntry {
 	id: string;
@@ -59,6 +66,8 @@ type Phase = "idle" | "running" | "done";
 
 interface ConfigurationsPanelProps {
 	initialCount: number;
+	/** The global exam-type toggle's current value — the generate action defaults to this but can be locally overridden. */
+	globalExamType: ExamType;
 }
 
 function nowTime(): string {
@@ -70,7 +79,9 @@ function truncate(text: string, max = 70): string {
 }
 
 function comboLabel(combo: QuestionCombo): string {
-	return `${combo.scenario}/${combo.domain}/${combo.difficulty}`;
+	return combo.scenario
+		? `${combo.scenario}/${combo.domain}/${combo.difficulty}`
+		: `${combo.domain}/${combo.difficulty}`;
 }
 
 function getAlertColor(summary: Summary | null): string {
@@ -136,9 +147,11 @@ function LogLine({ entry }: { entry: LogEntry }) {
 
 export function ConfigurationsPanel({
 	initialCount,
+	globalExamType,
 }: ConfigurationsPanelProps) {
 	const router = useRouter();
 	const [phase, setPhase] = useState<Phase>("idle");
+	const [examType, setExamType] = useState<string>(globalExamType);
 	const [countValue, setCountValue] = useState<string | number>(5);
 	const [requestedCount, setRequestedCount] = useState(0);
 	const [log, setLog] = useState<LogEntry[]>([]);
@@ -188,9 +201,10 @@ export function ConfigurationsPanel({
 		};
 
 		try {
-			const response = await fetch(`/api/generate-questions?count=${clamped}`, {
-				signal: ac.signal,
-			});
+			const response = await fetch(
+				`/api/generate-questions?count=${clamped}&examType=${examType}`,
+				{ signal: ac.signal },
+			);
 
 			if (!response.ok || !response.body) {
 				addEntry({
@@ -363,33 +377,45 @@ export function ConfigurationsPanel({
 						<Divider />
 
 						{phase === "idle" && (
-							<Group gap="sm" align="flex-end">
-								<Text size="sm">Generate</Text>
-								<NumberInput
-									value={countValue}
-									onChange={setCountValue}
-									min={1}
-									max={50}
-									step={1}
-									w={90}
-									size="sm"
-									aria-label="Number of questions to generate"
-								/>
-								<Text size="sm">new questions</Text>
-								<Button
-									leftSection={<IconSparkles size={16} />}
-									onClick={startGeneration}
-									disabled={
-										typeof countValue === "number"
-											? !Number.isFinite(countValue) || countValue < 1
-											: !Number.isFinite(
-													Number.parseInt(countValue as string, 10),
-												)
-									}
-								>
-									Start Generation
-								</Button>
-							</Group>
+							<Stack gap="sm">
+								<Group gap="sm" align="center">
+									<Text size="sm">Certification</Text>
+									<SegmentedControl
+										data={EXAM_TYPE_DATA}
+										value={examType}
+										onChange={setExamType}
+										size="sm"
+										aria-label="Certification to generate questions for"
+									/>
+								</Group>
+								<Group gap="sm" align="flex-end">
+									<Text size="sm">Generate</Text>
+									<NumberInput
+										value={countValue}
+										onChange={setCountValue}
+										min={1}
+										max={50}
+										step={1}
+										w={90}
+										size="sm"
+										aria-label="Number of questions to generate"
+									/>
+									<Text size="sm">new questions</Text>
+									<Button
+										leftSection={<IconSparkles size={16} />}
+										onClick={startGeneration}
+										disabled={
+											typeof countValue === "number"
+												? !Number.isFinite(countValue) || countValue < 1
+												: !Number.isFinite(
+														Number.parseInt(countValue as string, 10),
+													)
+										}
+									>
+										Start Generation
+									</Button>
+								</Group>
+							</Stack>
 						)}
 
 						{phase === "running" && (

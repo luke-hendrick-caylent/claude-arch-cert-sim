@@ -8,6 +8,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { connection } from "next/server";
 import { AppLoader } from "@/components/app-loader/app-loader";
 import { ColorSchemeToggle } from "@/components/color-scheme-toggle/color-scheme-toggle";
+import { ExamTypeToggle } from "@/components/exam-type-toggle/exam-type-toggle";
 import { TopNavigation } from "@/components/top-navigation/top-navigation";
 import { getUser } from "@/lib/user";
 import classes from "./layout.module.css";
@@ -51,7 +52,7 @@ export default async function RootLayout({
 					<header className={classes.topBar}>
 						<div className={classes.welcome}>{topBarMessage}</div>
 						<TopNavigation />
-						<div aria-hidden="true" />
+						<ExamTypeToggle currentExamType={user?.examType ?? "foundations"} />
 					</header>
 					<ColorSchemeToggle />
 					{children}

@@ -1,7 +1,12 @@
 "use server";
 
 import { refresh } from "next/cache";
-import { ALTERNATIVE_ENUM, type Alternative } from "@/db/schema";
+import {
+	ALTERNATIVE_ENUM,
+	type Alternative,
+	EXAM_TYPE_ENUM,
+	type ExamType,
+} from "@/db/schema";
 import {
 	type Domain,
 	type ExamGradeResult,
@@ -18,7 +23,12 @@ import {
 	gradeAndRecordAnswer,
 	type PracticeQuestion,
 } from "@/lib/practice";
-import { createUser, getUser, resetUserData } from "@/lib/user";
+import {
+	createUser,
+	getUser,
+	resetUserData,
+	setUserExamType,
+} from "@/lib/user";
 import type { CreateUserState } from "@/lib/user-form";
 
 export async function createLocalUser(
@@ -54,8 +64,9 @@ export async function createLocalUser(
 /** Fetches a fresh random question for the practice page (initial load + Next). */
 export async function fetchRandomQuestion(
 	excludeIds: readonly number[] = [],
+	examType?: ExamType,
 ): Promise<PracticeQuestion | null> {
-	return getRandomPracticeQuestion(excludeIds);
+	return getRandomPracticeQuestion(excludeIds, examType);
 }
 
 /** Grades and persists a submitted practice answer, returning the result. */
@@ -72,15 +83,18 @@ export async function submitPracticeAnswer(
 }
 
 /**
- * Fetches an exam question set.
- * - No domain → balanced 60-question full exam.
+ * Fetches an exam question set for the given certification.
+ * - No domain → balanced full exam (60 Foundations / 63 Professional).
  * - With domain → up to `count` questions from that domain (checkpoint mode).
  */
 export async function fetchExamQuestions(
+	examType: ExamType,
 	domain?: Domain,
 	count?: number,
 ): Promise<ExamQuestion[]> {
-	return domain ? getExamQuestionsByDomain(domain, count) : getExamQuestions();
+	return domain
+		? getExamQuestionsByDomain(domain, count)
+		: getExamQuestions(examType);
 }
 
 /** Creates the exam_simulations row and returns its ID. Call when the exam starts. */
@@ -107,6 +121,18 @@ export async function recordSingleExamAnswer(
 /** Wipes all user progress (answers, exam simulations, user profile). */
 export async function resetUserDataAction(): Promise<void> {
 	resetUserData();
+	refresh();
+}
+
+/**
+ * Sets the global exam-type ("which certification am I studying for") toggle.
+ * Every exam-type-aware page re-renders with the new value via `refresh()`.
+ */
+export async function setExamTypeAction(examType: ExamType): Promise<void> {
+	if (!EXAM_TYPE_ENUM.includes(examType)) {
+		throw new Error(`Invalid exam type: ${examType}`);
+	}
+	setUserExamType(examType);
 	refresh();
 }
 

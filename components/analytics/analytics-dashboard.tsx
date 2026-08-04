@@ -10,6 +10,7 @@ import {
 	Text,
 } from "@mantine/core";
 import { useRouter } from "next/navigation";
+import type { ExamType } from "@/db/schema";
 import type { AnalyticsData, Period } from "@/lib/analytics";
 import classes from "./analytics-dashboard.module.css";
 
@@ -45,9 +46,10 @@ function formatExamTime(ms: number): { main: string; sub: string } {
 interface Props {
 	data: AnalyticsData;
 	period: Period;
+	examType: ExamType;
 }
 
-export function AnalyticsDashboard({ data, period }: Props) {
+export function AnalyticsDashboard({ data, period, examType }: Props) {
 	const router = useRouter();
 
 	function onPeriodChange(value: string) {
@@ -204,34 +206,36 @@ export function AnalyticsDashboard({ data, period }: Props) {
 						)}
 					</div>
 
-					<div className={classes.chartCard}>
-						<div className={classes.chartTitle}>Accuracy by Scenario</div>
-						{isEmpty || scenarioChartData.length === 0 ? (
-							<EmptyChart />
-						) : (
-							<BarChart
-								data={scenarioChartData}
-								dataKey="label"
-								series={[
-									{ name: "accuracy", color: "grape.7", label: "Accuracy" },
-								]}
-								orientation="vertical"
-								h={220}
-								valueFormatter={(v) => `${v}%`}
-								xAxisProps={{
-									domain: [0, 120],
-									ticks: [0, 25, 50, 75, 100],
-									tickFormatter: (v: number) => `${v}%`,
-								}}
-								yAxisProps={{ width: 85 }}
-								barProps={{ barSize: 20 }}
-								withBarValueLabel
-								withTooltip
-								withLegend={false}
-								gridAxis="y"
-							/>
-						)}
-					</div>
+					{examType === "professional" ? null : (
+						<div className={classes.chartCard}>
+							<div className={classes.chartTitle}>Accuracy by Scenario</div>
+							{isEmpty || scenarioChartData.length === 0 ? (
+								<EmptyChart />
+							) : (
+								<BarChart
+									data={scenarioChartData}
+									dataKey="label"
+									series={[
+										{ name: "accuracy", color: "grape.7", label: "Accuracy" },
+									]}
+									orientation="vertical"
+									h={220}
+									valueFormatter={(v) => `${v}%`}
+									xAxisProps={{
+										domain: [0, 120],
+										ticks: [0, 25, 50, 75, 100],
+										tickFormatter: (v: number) => `${v}%`,
+									}}
+									yAxisProps={{ width: 85 }}
+									barProps={{ barSize: 20 }}
+									withBarValueLabel
+									withTooltip
+									withLegend={false}
+									gridAxis="y"
+								/>
+							)}
+						</div>
+					)}
 				</SimpleGrid>
 
 				{/* ── Row 3: Time series ── */}

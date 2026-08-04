@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { fetchRandomQuestion, submitPracticeAnswer } from "@/app/actions";
 import { challengeQuestion } from "@/app/ai-tutor/actions";
+import type { ExamType } from "@/db/schema";
 import type {
 	Alternative,
 	AnswerResult,
@@ -29,6 +30,7 @@ import classes from "./random-questions.module.css";
 
 interface RandomQuestionsProps {
 	initialQuestion: PracticeQuestion | null;
+	examType: ExamType;
 }
 
 /** Builds the className for a choice row given the current selection/result. */
@@ -47,7 +49,10 @@ function choiceClassName(
 	return [classes.choice, state].filter(Boolean).join(" ");
 }
 
-export function RandomQuestions({ initialQuestion }: RandomQuestionsProps) {
+export function RandomQuestions({
+	initialQuestion,
+	examType,
+}: RandomQuestionsProps) {
 	const router = useRouter();
 	const [current, setCurrent] = useState(initialQuestion);
 	const [servedIds, setServedIds] = useState<number[]>(
@@ -76,11 +81,11 @@ export function RandomQuestions({ initialQuestion }: RandomQuestionsProps) {
 
 	function handleNext() {
 		startLoading(async () => {
-			let next = await fetchRandomQuestion(servedIds);
+			let next = await fetchRandomQuestion(servedIds, examType);
 			let nextServedIds = servedIds;
 
 			if (!next && servedIds.length > 0) {
-				next = await fetchRandomQuestion();
+				next = await fetchRandomQuestion([], examType);
 				nextServedIds = [];
 			}
 
