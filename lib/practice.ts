@@ -1,6 +1,7 @@
 import { insertAnswer } from "../db/answers";
 import { getQuestionById, getRandomQuestion } from "../db/questions";
-import type { Alternative } from "../db/schema";
+import type { Alternative, ExamType } from "../db/schema";
+import { domainsForExamType } from "./exam-taxonomy";
 
 export type { Alternative } from "../db/schema";
 
@@ -42,14 +43,17 @@ function shuffle<T>(items: readonly T[]): T[] {
 }
 
 /**
- * Picks a random question and prepares it for practice: parses its alternatives,
- * shuffles them, and strips everything the client shouldn't see (the correct
- * answer and per-choice insights). Returns null when the bank is empty.
+ * Picks a random question — scoped to the given certification's domains —
+ * and prepares it for practice: parses its alternatives, shuffles them, and
+ * strips everything the client shouldn't see (the correct answer and
+ * per-choice insights). Returns null when the bank (or the exam type's slice
+ * of it) is empty.
  */
 export function getRandomPracticeQuestion(
 	excludeIds: readonly number[] = [],
+	examType: ExamType = "foundations",
 ): PracticeQuestion | null {
-	const question = getRandomQuestion(excludeIds);
+	const question = getRandomQuestion(excludeIds, domainsForExamType(examType));
 	if (!question) {
 		return null;
 	}

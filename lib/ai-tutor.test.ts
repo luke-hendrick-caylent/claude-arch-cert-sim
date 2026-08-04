@@ -124,8 +124,38 @@ describe("runAgentLoop — text-only response", () => {
 		mocks.getAnthropic.mockReturnValue(mockClient);
 
 		const { runAgentLoop } = await loadSubject();
-		const result = await runAgentLoop([], () => {}, "prior ");
+		const result = await runAgentLoop([], () => {}, "foundations", "prior ");
 		expect(result).toBe("prior new text");
+	});
+
+	it("defaults to the Foundations system prompt when examType is omitted", async () => {
+		const stream = makeStream([], [], "end_turn");
+		const mockClient = {
+			messages: { stream: vi.fn().mockReturnValue(stream) },
+		};
+		mocks.getAnthropic.mockReturnValue(mockClient);
+
+		const { runAgentLoop } = await loadSubject();
+		await runAgentLoop([], () => {});
+
+		const call = mockClient.messages.stream.mock.calls[0][0];
+		expect(call.system).toMatch(/Foundations/);
+		expect(call.system).not.toMatch(/Professional/);
+	});
+
+	it("builds the Professional system prompt when examType is 'professional'", async () => {
+		const stream = makeStream([], [], "end_turn");
+		const mockClient = {
+			messages: { stream: vi.fn().mockReturnValue(stream) },
+		};
+		mocks.getAnthropic.mockReturnValue(mockClient);
+
+		const { runAgentLoop } = await loadSubject();
+		await runAgentLoop([], () => {}, "professional");
+
+		const call = mockClient.messages.stream.mock.calls[0][0];
+		expect(call.system).toMatch(/Professional/);
+		expect(call.system).toMatch(/pro-integration|Integration/);
 	});
 
 	it("calls client.messages.stream with the model and system prompt", async () => {
@@ -298,7 +328,35 @@ describe("runAgentLoop — get_analytics tool", () => {
 		const { runAgentLoop } = await loadSubject();
 		await runAgentLoop([], () => {});
 
-		expect(mocks.getAnalyticsData).toHaveBeenCalledWith("7d");
+		expect(mocks.getAnalyticsData).toHaveBeenCalledWith("7d", "foundations");
+	});
+
+	it("passes the current exam type through to getAnalyticsData", async () => {
+		const toolUseBlock = {
+			type: "tool_use",
+			id: "tool-2",
+			name: "get_analytics",
+			input: { period: "all" },
+		};
+		const firstStream = makeStream([], [toolUseBlock], "tool_use");
+		const secondStream = makeStream(["analytics response"], [], "end_turn");
+
+		let streamCall = 0;
+		const mockClient = {
+			messages: {
+				stream: vi.fn().mockImplementation(() => {
+					streamCall++;
+					return streamCall === 1 ? firstStream : secondStream;
+				}),
+			},
+		};
+		mocks.getAnthropic.mockReturnValue(mockClient);
+		mocks.getAnalyticsData.mockReturnValue({});
+
+		const { runAgentLoop } = await loadSubject();
+		await runAgentLoop([], () => {}, "professional");
+
+		expect(mocks.getAnalyticsData).toHaveBeenCalledWith("all", "professional");
 	});
 
 	it("defaults to 'all' period when an invalid period is provided", async () => {
@@ -326,7 +384,7 @@ describe("runAgentLoop — get_analytics tool", () => {
 		const { runAgentLoop } = await loadSubject();
 		await runAgentLoop([], () => {});
 
-		expect(mocks.getAnalyticsData).toHaveBeenCalledWith("all");
+		expect(mocks.getAnalyticsData).toHaveBeenCalledWith("all", "foundations");
 	});
 });
 

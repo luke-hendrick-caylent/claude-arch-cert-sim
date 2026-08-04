@@ -6,6 +6,7 @@ import {
 	getMessages,
 	setConversationTitle,
 } from "@/lib/conversations";
+import { getUser } from "@/lib/user";
 
 export const dynamic = "force-dynamic";
 
@@ -56,9 +57,14 @@ export async function POST(request: Request): Promise<Response> {
 				const params = messagesToParams(history);
 
 				// Run the agent loop, streaming text deltas to the client
-				const fullText = await runAgentLoop(params, (delta) => {
-					send(JSON.stringify({ type: "text", delta }));
-				});
+				const examType = getUser()?.examType ?? "foundations";
+				const fullText = await runAgentLoop(
+					params,
+					(delta) => {
+						send(JSON.stringify({ type: "text", delta }));
+					},
+					examType,
+				);
 
 				// Persist assistant response
 				addMessage(conversationId, "assistant", fullText);

@@ -1,6 +1,7 @@
 import type { RawAnswer } from "@/db/analytics";
 import { getRawAnswers, getRawExams } from "@/db/analytics";
-import type { Domain, Scenario } from "@/db/schema";
+import type { Domain, ExamType, Scenario } from "@/db/schema";
+import { domainsForExamType } from "./exam-taxonomy";
 
 export type Period = "1d" | "7d" | "30d" | "60q" | "300q" | "all";
 
@@ -33,12 +34,26 @@ const PASSING_SCORE = 720;
 const MIN_BATCH_SIZE = 10;
 const MAX_BATCHES = 30;
 
-const DOMAIN_LABELS: Record<Domain, string> = {
+// Covers both Foundations and Professional (CCAR-P) domains in one flat map,
+// same design as lib/exam-taxonomy.ts's DOMAIN_HEADINGS — disambiguated by the
+// `pro-` prefix, not by map structure. getAnalyticsData() already scopes
+// `answers` to the current exam type's domains at the query level, so only
+// the relevant half of this map ever surfaces in a given breakdown.
+const DOMAIN_LABELS: Partial<Record<Domain, string>> = {
+	// Foundations
 	"agentic-architecture": "Agentic Architecture",
 	"tool-design-mcp": "Tool Design & MCP",
 	"claude-code-config": "Claude Code",
 	"prompt-engineering": "Prompt Engineering",
 	"context-reliability": "Context & Reliability",
+	// Professional (CCAR-P)
+	"pro-solution-design": "Solution Design & Architecture",
+	"pro-model-prompting-context": "Models, Prompting & Context",
+	"pro-integration": "Integration",
+	"pro-evaluation-optimisation": "Evaluation, Testing & Optimisation",
+	"pro-governance-safety-risk": "Governance, Safety & Risk",
+	"pro-stakeholder-lifecycle": "Stakeholder & Lifecycle",
+	"pro-developer-enablement": "Developer Enablement",
 };
 
 const SCENARIO_LABELS: Record<Scenario, string> = {
@@ -50,9 +65,13 @@ const SCENARIO_LABELS: Record<Scenario, string> = {
 	"structured-data-extraction": "Data Extraction",
 };
 
-export function getAnalyticsData(period: Period): AnalyticsData {
+export function getAnalyticsData(
+	period: Period,
+	examType: ExamType = "foundations",
+): AnalyticsData {
 	const filter = periodToFilter(period);
-	const rawAnswers = getRawAnswers(filter);
+	const allowedDomains = domainsForExamType(examType);
+	const rawAnswers = getRawAnswers(filter, allowedDomains);
 
 	// For count-based periods, scope exams to the same time window as the N answers
 	const examSince =
@@ -62,7 +81,7 @@ export function getAnalyticsData(period: Period): AnalyticsData {
 				? filter.since
 				: undefined;
 
-	const rawExams = getRawExams(examSince);
+	const rawExams = getRawExams(examSince, allowedDomains);
 
 	return compute(rawAnswers, rawExams);
 }

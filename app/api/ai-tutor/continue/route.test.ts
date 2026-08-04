@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 	addMessage: vi.fn(),
 	messagesToParams: vi.fn(),
 	runAgentLoop: vi.fn(),
+	getUser: vi.fn(),
 }));
 
 vi.mock("next/server", () => ({ connection: mocks.connection }));
@@ -18,6 +19,10 @@ vi.mock("@/lib/conversations", () => ({
 vi.mock("@/lib/ai-tutor", () => ({
 	messagesToParams: mocks.messagesToParams,
 	runAgentLoop: mocks.runAgentLoop,
+}));
+
+vi.mock("@/lib/user", () => ({
+	getUser: mocks.getUser,
 }));
 
 async function loadSubject() {
@@ -120,6 +125,25 @@ describe("POST /api/ai-tutor/continue", () => {
 			expect(mocks.runAgentLoop).toHaveBeenCalledWith(
 				fakeParams,
 				expect.any(Function),
+				"foundations",
+			),
+		);
+	});
+
+	it("passes the current user's exam type through to runAgentLoop", async () => {
+		mocks.getUser.mockReturnValue({
+			id: 1,
+			name: "Bob",
+			createdAt: new Date(),
+			examType: "professional" as const,
+		});
+		const { POST } = await loadSubject();
+		await POST(makeRequest({ conversationId: 5 }));
+		await vi.waitFor(() =>
+			expect(mocks.runAgentLoop).toHaveBeenCalledWith(
+				fakeParams,
+				expect.any(Function),
+				"professional",
 			),
 		);
 	});

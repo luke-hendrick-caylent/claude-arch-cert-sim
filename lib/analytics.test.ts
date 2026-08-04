@@ -64,26 +64,48 @@ describe("getAnalyticsData — period mapping", () => {
 	it('passes { type: "all" } for period "all" and calls getRawExams with undefined', async () => {
 		const { getAnalyticsData } = await loadSubject();
 		getAnalyticsData("all");
-		expect(mocks.getRawAnswers).toHaveBeenCalledWith({ type: "all" });
-		expect(mocks.getRawExams).toHaveBeenCalledWith(undefined);
+		expect(mocks.getRawAnswers).toHaveBeenCalledWith(
+			{ type: "all" },
+			expect.arrayContaining(["agentic-architecture"]),
+		);
+		expect(mocks.getRawExams).toHaveBeenCalledWith(
+			undefined,
+			expect.arrayContaining(["agentic-architecture"]),
+		);
 	});
 
 	it('passes { type: "count", limit: 60 } for period "60q"', async () => {
 		const { getAnalyticsData } = await loadSubject();
 		getAnalyticsData("60q");
-		expect(mocks.getRawAnswers).toHaveBeenCalledWith({
-			type: "count",
-			limit: 60,
-		});
+		expect(mocks.getRawAnswers).toHaveBeenCalledWith(
+			{ type: "count", limit: 60 },
+			expect.any(Array),
+		);
 	});
 
 	it('passes { type: "count", limit: 300 } for period "300q"', async () => {
 		const { getAnalyticsData } = await loadSubject();
 		getAnalyticsData("300q");
-		expect(mocks.getRawAnswers).toHaveBeenCalledWith({
-			type: "count",
-			limit: 300,
-		});
+		expect(mocks.getRawAnswers).toHaveBeenCalledWith(
+			{ type: "count", limit: 300 },
+			expect.any(Array),
+		);
+	});
+
+	it("defaults to foundations domains when examType is omitted", async () => {
+		const { getAnalyticsData } = await loadSubject();
+		getAnalyticsData("all");
+		const [, allowedDomains] = mocks.getRawAnswers.mock.calls[0];
+		expect(allowedDomains).toContain("agentic-architecture");
+		expect(allowedDomains).not.toContain("pro-integration");
+	});
+
+	it("scopes to professional domains when examType is 'professional'", async () => {
+		const { getAnalyticsData } = await loadSubject();
+		getAnalyticsData("all", "professional");
+		const [, allowedDomains] = mocks.getRawAnswers.mock.calls[0];
+		expect(allowedDomains).toContain("pro-integration");
+		expect(allowedDomains).not.toContain("agentic-architecture");
 	});
 
 	it('passes { type: "time", since } for period "1d" with a date ~24h ago', async () => {
@@ -110,7 +132,15 @@ describe("getAnalyticsData — period mapping", () => {
 		mocks.getRawAnswers.mockReturnValue([makeAnswer({ createdAt: anchor })]);
 		const { getAnalyticsData } = await loadSubject();
 		getAnalyticsData("60q");
-		expect(mocks.getRawExams).toHaveBeenCalledWith(anchor);
+		expect(mocks.getRawExams).toHaveBeenCalledWith(anchor, expect.any(Array));
+	});
+
+	it("scopes getRawExams to professional domains when examType is 'professional'", async () => {
+		const { getAnalyticsData } = await loadSubject();
+		getAnalyticsData("all", "professional");
+		const [, allowedDomains] = mocks.getRawExams.mock.calls[0];
+		expect(allowedDomains).toContain("pro-integration");
+		expect(allowedDomains).not.toContain("agentic-architecture");
 	});
 });
 
@@ -283,6 +313,21 @@ describe("getAnalyticsData — group stats by domain and scenario", () => {
 		mocks.getRawAnswers.mockReturnValue([makeAnswer({ domain: null })]);
 		const { getAnalyticsData } = await loadSubject();
 		expect(getAnalyticsData("all").correctnessByDomain).toHaveLength(0);
+	});
+
+	it("groups professional domains with their friendly labels", async () => {
+		mocks.getRawAnswers.mockReturnValue([
+			makeAnswer({
+				domain: "pro-integration" as never,
+				scenario: null,
+				isCorrect: true,
+			}),
+		]);
+		const { getAnalyticsData } = await loadSubject();
+		const { correctnessByDomain } = getAnalyticsData("all", "professional");
+		expect(correctnessByDomain).toEqual([
+			{ slug: "pro-integration", label: "Integration", correct: 1, total: 1 },
+		]);
 	});
 });
 

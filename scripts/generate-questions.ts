@@ -1,15 +1,17 @@
 /**
  * CLI entry point for the question-generation agent.
  *
- *   pnpm questions:generate        # generate QUESTION_GEN_CONCURRENCY questions
- *   pnpm questions:generate 8      # generate 8 in parallel
+ *   pnpm questions:generate                    # generate QUESTION_GEN_CONCURRENCY foundations questions
+ *   pnpm questions:generate 8                  # generate 8 foundations questions in parallel
+ *   pnpm questions:generate 8 professional     # generate 8 professional (CCAR-P) questions in parallel
  *
- * Each question is a fresh, isolated agent session on a distinct domain/scenario
- * combination. Live per-event output is streamed as agents run in parallel so
- * you can follow what each one is doing. Output rows are source='generated' and
- * survive db:seed reruns. See db/QUESTIONS.md.
+ * Each question is a fresh, isolated agent session on a distinct domain (plus
+ * scenario, for exam types that have one). Live per-event output is streamed as
+ * agents run in parallel so you can follow what each one is doing. Output rows
+ * are source='generated' and survive db:seed reruns. See db/QUESTIONS.md.
  */
 import { closeDb } from "../db/drizzle";
+import { EXAM_TYPE_ENUM, type ExamType } from "../db/schema";
 import { getDefaultConcurrency, getDefaultModel } from "../lib/anthropic";
 import {
 	type GenerationResult,
@@ -42,7 +44,9 @@ function truncate(text: string | undefined, max = 100): string {
 }
 
 function printResult(result: GenerationResult): void {
-	const where = `${result.combo.scenario}/${result.combo.domain}/${result.combo.difficulty}`;
+	const where = result.combo.scenario
+		? `${result.combo.scenario}/${result.combo.domain}/${result.combo.difficulty}`
+		: `${result.combo.domain}/${result.combo.difficulty}`;
 	const timing =
 		result.elapsedMs !== undefined
 			? ` (${(result.elapsedMs / 1000).toFixed(1)}s)`
@@ -62,17 +66,28 @@ function printResult(result: GenerationResult): void {
 	}
 }
 
+function parseExamType(arg: string | undefined): ExamType {
+	if (arg === undefined) return "foundations";
+	if ((EXAM_TYPE_ENUM as readonly string[]).includes(arg)) {
+		return arg as ExamType;
+	}
+	throw new Error(
+		`Invalid exam type "${arg}" — must be one of: ${EXAM_TYPE_ENUM.join(", ")}`,
+	);
+}
+
 async function main(): Promise<void> {
 	const arg = Number(process.argv[2]);
 	const count =
 		Number.isInteger(arg) && arg > 0 ? arg : getDefaultConcurrency();
+	const examType = parseExamType(process.argv[3]);
 	const model = getDefaultModel();
 
-	console.log(`\nGenerating ${count} question(s) in parallel`);
+	console.log(`\nGenerating ${count} ${examType} question(s) in parallel`);
 	console.log(`Model: ${model}`);
 	console.log("─".repeat(72));
 
-	const summary = await generateQuestionBatch(count, { log });
+	const summary = await generateQuestionBatch(count, examType, { log });
 
 	console.log(`\n${"─".repeat(72)}`);
 	console.log("Results:");

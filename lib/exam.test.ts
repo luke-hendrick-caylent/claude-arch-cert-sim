@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	getQuestionsByDomainScenario: vi.fn(),
+	getQuestionsByDomain: vi.fn(),
 	getRandomQuestions: vi.fn(),
 	getQuestionById: vi.fn(),
 	insertAnswer: vi.fn(),
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../db/questions", () => ({
 	getQuestionsByDomainScenario: mocks.getQuestionsByDomainScenario,
+	getQuestionsByDomain: mocks.getQuestionsByDomain,
 	getRandomQuestions: mocks.getRandomQuestions,
 	getQuestionById: mocks.getQuestionById,
 }));
@@ -175,6 +177,78 @@ describe("getExamQuestions", () => {
 		for (const q of result) {
 			expect(Object.keys(q)).not.toContain("correctAlternative");
 		}
+	});
+
+	it("defaults to the foundations assembly when called with no examType", async () => {
+		mocks.getQuestionsByDomainScenario.mockReturnValue([]);
+		const { getExamQuestions } = await loadSubject();
+		getExamQuestions();
+		expect(mocks.getQuestionsByDomainScenario).toHaveBeenCalledTimes(15);
+		expect(mocks.getQuestionsByDomain).not.toHaveBeenCalled();
+	});
+});
+
+describe("getExamQuestions — professional", () => {
+	beforeEach(() => {
+		vi.resetModules();
+		idCounter = 0;
+		for (const mock of Object.values(mocks)) mock.mockReset();
+		mocks.getRandomQuestions.mockReturnValue([]);
+	});
+
+	function makeProRow(id?: number, domain = "pro-integration") {
+		return makeRow(id, { domain, scenario: null });
+	}
+
+	it("calls getQuestionsByDomain once for each of the 7 professional domains", async () => {
+		mocks.getQuestionsByDomain.mockReturnValue([]);
+		const { getExamQuestions } = await loadSubject();
+		getExamQuestions("professional");
+		expect(mocks.getQuestionsByDomain).toHaveBeenCalledTimes(7);
+		expect(mocks.getQuestionsByDomainScenario).not.toHaveBeenCalled();
+	});
+
+	it("deduplicates questions that appear across domain calls", async () => {
+		const shared = makeProRow(1);
+		let calls = 0;
+		mocks.getQuestionsByDomain.mockImplementation(() => {
+			calls++;
+			if (calls === 1) return [shared, makeProRow()];
+			if (calls === 2) return [shared, makeProRow()];
+			return [];
+		});
+		const { getExamQuestions } = await loadSubject();
+		const result = getExamQuestions("professional");
+		expect(result.filter((q) => q.id === 1)).toHaveLength(1);
+	});
+
+	it("tops up from allowed professional domains when the pool is short", async () => {
+		mocks.getQuestionsByDomain.mockReturnValue([]);
+		const { getExamQuestions } = await loadSubject();
+		getExamQuestions("professional");
+		expect(mocks.getRandomQuestions).toHaveBeenCalledWith(
+			63,
+			[],
+			expect.arrayContaining(["pro-integration", "pro-solution-design"]),
+		);
+	});
+
+	it("returns at most the professional exam target (63) questions", async () => {
+		let globalId = 0;
+		mocks.getQuestionsByDomain.mockImplementation(() =>
+			Array.from({ length: 9 }, () => makeProRow(++globalId)),
+		);
+		const { getExamQuestions } = await loadSubject();
+		const result = getExamQuestions("professional");
+		expect(result.length).toBeLessThanOrEqual(63);
+	});
+
+	it("returns questions with a null scenario", async () => {
+		mocks.getQuestionsByDomain.mockReturnValue([makeProRow(1)]);
+		const { getExamQuestions } = await loadSubject();
+		const result = getExamQuestions("professional");
+		const q = result.find((r) => r.id === 1);
+		expect(q?.scenario).toBeNull();
 	});
 });
 

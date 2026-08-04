@@ -1,18 +1,20 @@
 /**
  * Question-generation agent.
  *
- * One agent session produces one new exam question for a given domain/scenario
- * combination. It is grounded in the exam guide via RAG, forced to emit a
- * schema-valid question through tool use, validated, and checked for
- * near-duplicates against the existing bank (vector search over `questions_vec`)
- * before being imported. A batch runner fans out N independent agents in
- * parallel — each its own isolated API conversation. See AGENTS.md / DATABASE.md.
+ * One agent session produces one new exam question for a given domain (plus a
+ * scenario, for exam types that have one). It is grounded in the relevant exam
+ * guide via RAG, forced to emit a schema-valid question through tool use,
+ * validated, and checked for near-duplicates against the existing bank (vector
+ * search over `questions_vec`) before being imported. A batch runner fans out N
+ * independent agents in parallel — each its own isolated API conversation. See
+ * AGENTS.md / DATABASE.md.
  */
 import { readFileSync } from "node:fs";
 import type Anthropic from "@anthropic-ai/sdk";
 import { getClient } from "../db/drizzle";
 import {
 	DUP_DISTANCE_THRESHOLD,
+	findByDomain,
 	findByDomainScenario,
 	findNearestQuestions,
 	importQuestion,
@@ -22,6 +24,7 @@ import {
 	type Alternative,
 	DIFFICULTY_ENUM,
 	DOMAIN_ENUM,
+	type ExamType,
 	SCENARIO_ENUM,
 } from "../db/schema";
 import {
@@ -32,7 +35,10 @@ import {
 import { embedPassages } from "./embeddings";
 import {
 	buildCombos,
+	DOMAIN_EXAM_TYPE,
 	DOMAIN_HEADINGS,
+	EXEMPLARS_PATH_BY_EXAM_TYPE,
+	KB_SOURCE_BY_EXAM_TYPE,
 	type QuestionCombo,
 	SCENARIO_TITLES,
 } from "./exam-taxonomy";
@@ -40,9 +46,16 @@ import { type KnowledgeChunk, retrieveGrounding } from "./knowledge-base";
 
 /** Standard exam questions use four options. Generated questions always use a–d. */
 const ANSWER_KEYS: Alternative[] = ["a", "b", "c", "d"];
-const QUESTIONS_FILE = "db/questions.json";
 const MAX_OUTPUT_TOKENS = 2048;
 const DEFAULT_MAX_RETRIES = 3;
+
+/**
+ * KB `source` for the curated Professional (CCAR-P) sample-question document
+ * (db/corpus/arch-pro-practice-questions.md). Foundations has no equivalent
+ * separate source — its sample questions live inside exam-guide.md itself and
+ * surface naturally through the scenario-context query.
+ */
+const PROFESSIONAL_PRACTICE_QUESTIONS_SOURCE = "arch-pro-practice-questions";
 
 // ─── Structured-output tool ─────────────────────────────────────────────────
 
@@ -60,57 +73,100 @@ const LETTER_MAP_SCHEMA = {
 };
 
 /**
- * The single tool the agent must call. Forcing this tool (tool_choice) guarantees
- * schema-shaped output — the same Domain-4 technique the exam itself teaches.
+ * Builds the single tool the agent must call. Forcing this tool (tool_choice)
+ * guarantees schema-shaped output — the same Domain-4/2 technique the exam
+ * itself teaches. `scenario` is only required when the requested combo has one
+ * (Foundations) — exam types without a scenario taxonomy (Professional/CCAR-P)
+ * must leave it out.
  */
-const EMIT_QUESTION_TOOL: Anthropic.Tool = {
-	name: "emit_question",
-	description:
-		"Emit the finished exam question. Call this exactly once with the complete, self-contained question.",
-	input_schema: {
-		type: "object",
-		properties: {
-			question: {
-				type: "string",
-				description:
-					"The full question stem: a concrete production situation followed by the decision to make.",
+function buildEmitQuestionTool(requireScenario: boolean): Anthropic.Tool {
+	const required = [
+		"question",
+		"difficulty",
+		"domain",
+		"alternatives",
+		"correct_alternative",
+		"insights",
+		...(requireScenario ? ["scenario"] : []),
+	];
+	return {
+		name: "emit_question",
+		description:
+			"Emit the finished exam question. Call this exactly once with the complete, self-contained question.",
+		input_schema: {
+			type: "object",
+			properties: {
+				question: {
+					type: "string",
+					description:
+						"The full question stem: a concrete production situation followed by the decision to make.",
+				},
+				difficulty: { type: "string", enum: [...DIFFICULTY_ENUM] },
+				domain: { type: "string", enum: [...DOMAIN_ENUM] },
+				scenario: {
+					type: "string",
+					enum: [...SCENARIO_ENUM],
+					description: requireScenario
+						? "The exam scenario this question belongs to."
+						: "Omit this field — the requested exam type has no named-scenario taxonomy.",
+				},
+				alternatives: {
+					...LETTER_MAP_SCHEMA,
+					description: "Exactly four answer options, keyed a–d.",
+				},
+				correct_alternative: {
+					type: "string",
+					enum: [...ANSWER_KEYS],
+					description: "The letter of the single correct option.",
+				},
+				insights: {
+					...LETTER_MAP_SCHEMA,
+					description:
+						"One explanation per option (a–d): why the correct one is right and why each distractor is wrong.",
+				},
 			},
-			difficulty: { type: "string", enum: [...DIFFICULTY_ENUM] },
-			domain: { type: "string", enum: [...DOMAIN_ENUM] },
-			scenario: { type: "string", enum: [...SCENARIO_ENUM] },
-			alternatives: {
-				...LETTER_MAP_SCHEMA,
-				description: "Exactly four answer options, keyed a–d.",
-			},
-			correct_alternative: {
-				type: "string",
-				enum: [...ANSWER_KEYS],
-				description: "The letter of the single correct option.",
-			},
-			insights: {
-				...LETTER_MAP_SCHEMA,
-				description:
-					"One explanation per option (a–d): why the correct one is right and why each distractor is wrong.",
-			},
+			required,
 		},
-		required: [
-			"question",
-			"difficulty",
-			"domain",
-			"scenario",
-			"alternatives",
-			"correct_alternative",
-			"insights",
-		],
-	},
-};
+	};
+}
 
 // ─── Validation ─────────────────────────────────────────────────────────────
+
+/**
+ * Some models occasionally leak an internal XML-style tool-call serialization
+ * into a nested-object parameter instead of real JSON — e.g.
+ * `<parameter name="a">text<parameter name="b">text...` where a genuine
+ * `{"a": "text", "b": "text", ...}` object was expected. Observed recurring on
+ * Claude Sonnet 5 via the Bedrock Mantle route for the `alternatives`/`insights`
+ * fields specifically (both are nested "object" schema properties). Recovers
+ * the intended letter map from this shape so a real generation isn't wasted on
+ * a retry round-trip for a pattern we already know how to parse.
+ */
+const LEAKED_PARAMETER_TAG_RE =
+	/<parameter\s+name="([a-e])">([\s\S]*?)(?=<parameter\s+name="[a-e]">|<\/parameter>|$)/g;
+
+function recoverLeakedParameterTags(
+	raw: string,
+): Record<string, string> | null {
+	const matches = [...raw.matchAll(LEAKED_PARAMETER_TAG_RE)];
+	if (matches.length === 0) return null;
+	const out: Record<string, string> = {};
+	for (const match of matches) {
+		out[match[1]] = match[2].trim();
+	}
+	return out;
+}
 
 function parseLetterMap(
 	raw: unknown,
 	field: string,
 ): Partial<Record<Alternative, string>> {
+	if (typeof raw === "string") {
+		const recovered = recoverLeakedParameterTags(raw);
+		if (recovered) {
+			raw = recovered;
+		}
+	}
 	if (typeof raw !== "object" || raw === null) {
 		throw new Error(`\`${field}\` must be an object`);
 	}
@@ -157,7 +213,11 @@ export function parseQuestion(
 		throw new Error(`\`domain\` must be "${combo.domain}"`);
 	}
 	if (obj.scenario !== combo.scenario) {
-		throw new Error(`\`scenario\` must be "${combo.scenario}"`);
+		throw new Error(
+			combo.scenario === undefined
+				? "`scenario` must be omitted — this exam type has no scenario taxonomy"
+				: `\`scenario\` must be "${combo.scenario}"`,
+		);
 	}
 
 	const alternatives = parseLetterMap(obj.alternatives, "alternatives");
@@ -208,10 +268,15 @@ function formatExemplar(question: QuestionInput): string {
 	].join("\n");
 }
 
-/** Picks up to `count` authored questions from distinct domains as quality references. */
-function selectExemplars(count = 3): QuestionInput[] {
+/**
+ * Picks up to `count` exemplar questions from distinct domains as quality
+ * references, reading from the exemplar file for the given exam type (real
+ * authored Foundations questions, or the craft-reference-only Professional set
+ * — see db/professional-exemplars.json).
+ */
+function selectExemplars(examType: ExamType, count = 3): QuestionInput[] {
 	const all = JSON.parse(
-		readFileSync(QUESTIONS_FILE, "utf8"),
+		readFileSync(EXEMPLARS_PATH_BY_EXAM_TYPE[examType], "utf8"),
 	) as QuestionInput[];
 	const seenDomains = new Set<string>();
 	const picked: QuestionInput[] = [];
@@ -225,12 +290,30 @@ function selectExemplars(count = 3): QuestionInput[] {
 	return picked;
 }
 
-const SYSTEM_PROMPT = `You are an expert psychometric item-writer authoring questions for the Claude Certified Architect – Foundations certification. You write single-best-answer multiple-choice questions that test practical architectural judgment, not recall.
+const CERT_NAME_BY_EXAM_TYPE: Record<ExamType, string> = {
+	foundations: "Claude Certified Architect – Foundations",
+	professional: "Claude Certified Architect – Professional",
+};
+
+/**
+ * Builds the system prompt for the given exam type. The rubric is identical
+ * across exam types except for the certification name and rule 2, which
+ * references a named scenario only when the exam type has one (Foundations) —
+ * Professional/CCAR-P has no scenario taxonomy, so it's grounded purely in a
+ * realistic production situation instead.
+ */
+function buildSystemPrompt(examType: ExamType): string {
+	const groundingRule =
+		examType === "professional"
+			? "2. GROUND IT IN A REALISTIC PRODUCTION SITUATION. Frame the question as a concrete architectural decision — a specific system, constraint, or trade-off — with real specifics (tools, metrics, percentages, timelines), like the exemplars. This certification has no named scenario to reference."
+			: "2. GROUND IT IN THE SCENARIO. Frame the question as a realistic production decision inside the given scenario, with concrete specifics (tools, metrics, file paths, percentages) — like the exemplars.";
+
+	return `You are an expert psychometric item-writer authoring questions for the ${CERT_NAME_BY_EXAM_TYPE[examType]} certification. You write single-best-answer multiple-choice questions that test practical architectural judgment, not recall.
 
 Follow this rubric for every question:
 
 1. TARGET ONE POINT. Pick exactly one specific knowledge/skill point from the provided task-statement extracts and test that. Do not test trivia or anything outside the provided domain context.
-2. GROUND IT IN THE SCENARIO. Frame the question as a realistic production decision inside the given scenario, with concrete specifics (tools, metrics, file paths, percentages) — like the exemplars.
+${groundingRule}
 3. EXACTLY FOUR OPTIONS (a–d), constructed deliberately as:
    - one ANTI-PATTERN the exam guide explicitly warns against;
    - one WRONG-PROBLEM option: a real, plausible technique applied to the wrong problem (it solves something, just not this);
@@ -243,25 +326,40 @@ Follow this rubric for every question:
 7. SELF-CONTAINED & ORIGINAL. The stem must stand alone. Do not reuse or lightly reword any question in the avoid-list.
 
 Return the result only by calling the emit_question tool.`;
+}
 
 interface PromptParts {
 	combo: QuestionCombo;
 	domainContext: KnowledgeChunk[];
-	scenarioContext: KnowledgeChunk[];
+	/**
+	 * For Foundations: chunks grounding the named scenario. For exam types with
+	 * no scenario (Professional): chunks grounding a realistic production
+	 * situation instead (recurring-failure-pattern content, sample questions).
+	 */
+	secondaryContext: KnowledgeChunk[];
 	exemplars: QuestionInput[];
 	avoid: { question: string }[];
 }
 
 function buildUserPrompt(parts: PromptParts): string {
-	const { combo, domainContext, scenarioContext, exemplars, avoid } = parts;
+	const { combo, domainContext, secondaryContext, exemplars, avoid } = parts;
 	const sections: string[] = [];
 
+	const attributeLines = [
+		`- domain: ${combo.domain} (${DOMAIN_HEADINGS[combo.domain]})`,
+		combo.scenario &&
+			`- scenario: ${combo.scenario} (${SCENARIO_TITLES[combo.scenario]})`,
+		`- difficulty: ${combo.difficulty}`,
+	].filter((line): line is string => Boolean(line));
+
 	sections.push(
-		`Write ONE new exam question with these exact attributes:\n- domain: ${combo.domain} (${DOMAIN_HEADINGS[combo.domain]})\n- scenario: ${combo.scenario} (${SCENARIO_TITLES[combo.scenario]})\n- difficulty: ${combo.difficulty}`,
+		`Write ONE new exam question with these exact attributes:\n${attributeLines.join("\n")}`,
 	);
 
 	sections.push(
-		`SCENARIO CONTEXT (the production setting your question must inhabit):\n${formatGrounding(scenarioContext)}`,
+		combo.scenario
+			? `SCENARIO CONTEXT (the production setting your question must inhabit):\n${formatGrounding(secondaryContext)}`
+			: `PRODUCTION CONTEXT (realistic failure patterns and worked examples to ground your question in):\n${formatGrounding(secondaryContext)}`,
 	);
 
 	sections.push(
@@ -275,8 +373,11 @@ function buildUserPrompt(parts: PromptParts): string {
 	);
 
 	if (avoid.length > 0) {
+		const avoidLabel = combo.scenario
+			? `${combo.scenario}/${combo.domain}`
+			: combo.domain;
 		sections.push(
-			`AVOID — existing ${combo.scenario}/${combo.domain} questions. Do not duplicate or lightly reword these:\n${avoid
+			`AVOID — existing ${avoidLabel} questions. Do not duplicate or lightly reword these:\n${avoid
 				.map((item, index) => `${index + 1}. ${item.question}`)
 				.join("\n")}`,
 		);
@@ -325,6 +426,9 @@ function elapsed(startMs: number): string {
  * Runs one isolated agent session: grounds, prompts, validates, dedups (retrying
  * with feedback), and imports a single question. Never throws — failures are
  * returned as a result so a batch can surface them per-combo.
+ *
+ * The exam type is derived from `combo.domain` via DOMAIN_EXAM_TYPE — the
+ * caller only chooses which domain pool to draw combos from (see buildCombos).
  */
 export async function generateQuestion(
 	combo: QuestionCombo,
@@ -337,35 +441,61 @@ export async function generateQuestion(
 	const db = getClient();
 	const startMs = Date.now();
 
+	const examType = DOMAIN_EXAM_TYPE[combo.domain];
+	const kbSource = KB_SOURCE_BY_EXAM_TYPE[examType];
+
 	log("retrieving RAG context…");
 	let domainContext: KnowledgeChunk[];
-	let scenarioContext: KnowledgeChunk[];
+	let secondaryContext: KnowledgeChunk[];
 	try {
-		[domainContext, scenarioContext] = await Promise.all([
-			retrieveGrounding(
-				`${SCENARIO_TITLES[combo.scenario]} — ${DOMAIN_HEADINGS[combo.domain]}`,
-				{
-					source: "exam-guide",
+		if (combo.scenario) {
+			[domainContext, secondaryContext] = await Promise.all([
+				retrieveGrounding(
+					`${SCENARIO_TITLES[combo.scenario]} — ${DOMAIN_HEADINGS[combo.domain]}`,
+					{
+						source: kbSource,
+						domain: DOMAIN_HEADINGS[combo.domain],
+						limit: 6,
+					},
+				),
+				retrieveGrounding(SCENARIO_TITLES[combo.scenario], {
+					source: kbSource,
+					limit: 3,
+				}),
+			]);
+		} else {
+			const [domainChunks, patternChunks, sampleChunks] = await Promise.all([
+				retrieveGrounding(DOMAIN_HEADINGS[combo.domain], {
+					source: kbSource,
 					domain: DOMAIN_HEADINGS[combo.domain],
 					limit: 6,
-				},
-			),
-			retrieveGrounding(SCENARIO_TITLES[combo.scenario], {
-				source: "exam-guide",
-				limit: 3,
-			}),
-		]);
+				}),
+				retrieveGrounding(
+					`${DOMAIN_HEADINGS[combo.domain]} — recurring failure patterns and worked examples`,
+					{ source: kbSource, limit: 3 },
+				),
+				retrieveGrounding(DOMAIN_HEADINGS[combo.domain], {
+					source: PROFESSIONAL_PRACTICE_QUESTIONS_SOURCE,
+					domain: DOMAIN_HEADINGS[combo.domain],
+					limit: 2,
+				}),
+			]);
+			domainContext = domainChunks;
+			secondaryContext = [...patternChunks, ...sampleChunks];
+		}
 	} catch (error) {
 		const detail = `grounding failed: ${errorMessage(error)}`;
 		log(`error — ${detail}`);
 		return { combo, status: "error", detail, elapsedMs: Date.now() - startMs };
 	}
 	log(
-		`context ready (${domainContext.length} domain chunks, ${scenarioContext.length} scenario chunks)`,
+		`context ready (${domainContext.length} domain chunks, ${secondaryContext.length} secondary chunks)`,
 	);
 
-	const exemplars = selectExemplars();
-	const avoid = findByDomainScenario(db, combo.domain, combo.scenario);
+	const exemplars = selectExemplars(examType);
+	const avoid = combo.scenario
+		? findByDomainScenario(db, combo.domain, combo.scenario)
+		: findByDomain(db, combo.domain);
 	if (avoid.length > 0) {
 		log(`avoid-list: ${avoid.length} existing question(s) for this pair`);
 	}
@@ -376,12 +506,15 @@ export async function generateQuestion(
 			content: buildUserPrompt({
 				combo,
 				domainContext,
-				scenarioContext,
+				secondaryContext,
 				exemplars,
 				avoid,
 			}),
 		},
 	];
+
+	const emitQuestionTool = buildEmitQuestionTool(combo.scenario !== undefined);
+	const systemPrompt = buildSystemPrompt(examType);
 
 	let lastStatus: GenerationStatus = "error";
 	let lastDetail = "no attempts ran";
@@ -393,9 +526,9 @@ export async function generateQuestion(
 			response = await client.messages.create({
 				model,
 				max_tokens: MAX_OUTPUT_TOKENS,
-				system: SYSTEM_PROMPT,
-				tools: [EMIT_QUESTION_TOOL],
-				tool_choice: { type: "tool", name: EMIT_QUESTION_TOOL.name },
+				system: systemPrompt,
+				tools: [emitQuestionTool],
+				tool_choice: { type: "tool", name: emitQuestionTool.name },
 				messages,
 			});
 		} catch (error) {
@@ -414,7 +547,7 @@ export async function generateQuestion(
 
 		const toolUse = response.content.find(
 			(block): block is Anthropic.ToolUseBlock =>
-				block.type === "tool_use" && block.name === EMIT_QUESTION_TOOL.name,
+				block.type === "tool_use" && block.name === emitQuestionTool.name,
 		);
 		if (!toolUse) {
 			const detail =
@@ -435,10 +568,20 @@ export async function generateQuestion(
 		} catch (error) {
 			lastStatus = "invalid";
 			lastDetail = errorMessage(error);
-			log(`validation failed — ${lastDetail} → sending retry feedback`);
 			// Include what was actually returned so the model can see exactly what
-			// it got wrong, rather than guessing from a bare error message.
+			// it got wrong, rather than guessing from a bare error message. Also
+			// surfaced in the CLI log itself, scoped to `alternatives`/`insights`
+			// specifically — those are the two fields prone to model-specific
+			// serialization quirks (e.g. leaked tool-call syntax), and a blind
+			// prefix of the full JSON blob can be entirely consumed by a long
+			// `question` field before ever reaching them.
+			const inputObj = toolUse.input as Record<string, unknown> | null;
 			const received = JSON.stringify(toolUse.input, null, 2);
+			log(
+				`validation failed — ${lastDetail} → sending retry feedback\n` +
+					`    alternatives: ${JSON.stringify(inputObj?.alternatives)?.slice(0, 400)}\n` +
+					`    insights: ${JSON.stringify(inputObj?.insights)?.slice(0, 400)}`,
+			);
 			pushFeedback(
 				messages,
 				toolUse,
@@ -539,8 +682,9 @@ export interface BatchSummary {
 }
 
 /**
- * Fans out `count` agents in parallel — one per distinct domain/scenario combo,
- * each its own isolated API conversation. Defaults to QUESTION_GEN_CONCURRENCY.
+ * Fans out `count` agents in parallel — one per distinct combo drawn from the
+ * given exam type's domain pool, each its own isolated API conversation.
+ * Defaults to `"foundations"` and QUESTION_GEN_CONCURRENCY.
  *
  * Pass `options.log` to get live per-agent output as events fire. The batch
  * runner creates a prefixed log for each combo so parallel lines are readable.
@@ -549,12 +693,15 @@ export interface BatchSummary {
  */
 export async function generateQuestionBatch(
 	count: number = getDefaultConcurrency(),
+	examType: ExamType = "foundations",
 	options: GenerateOptions = {},
 ): Promise<BatchSummary> {
-	const combos = buildCombos(count);
+	const combos = buildCombos(count, examType);
 	const results = await Promise.all(
 		combos.map((combo) => {
-			const comboLabel = `${combo.scenario}/${combo.domain}/${combo.difficulty}`;
+			const comboLabel = combo.scenario
+				? `${combo.scenario}/${combo.domain}/${combo.difficulty}`
+				: `${combo.domain}/${combo.difficulty}`;
 			const log = options.log
 				? (msg: string): void =>
 						(options.log as (m: string) => void)(`[${comboLabel}] ${msg}`)

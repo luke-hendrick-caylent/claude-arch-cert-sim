@@ -9,19 +9,29 @@ import {
 	getQuestionsByDomainScenario,
 	getRandomQuestions,
 } from "../db/questions";
-import type { Alternative, Difficulty, Domain, Scenario } from "../db/schema";
+import type {
+	Alternative,
+	Difficulty,
+	Domain,
+	ExamType,
+	Scenario,
+} from "../db/schema";
 import {
 	DOMAIN_CHECKPOINT_COUNT,
+	domainsForExamType,
 	EXAM_QUESTION_COUNT,
+	EXAM_QUESTION_COUNT_BY_EXAM_TYPE,
 	SCENARIO_PRIMARY_DOMAINS,
 } from "./exam-taxonomy";
 import type { PracticeChoice } from "./practice";
 
-export type { Alternative, Domain, Scenario };
+export type { Alternative, Domain, ExamType, Scenario };
 
 export { DOMAIN_CHECKPOINT_COUNT, EXAM_QUESTION_COUNT };
 
 const TARGET_PER_PAIR = 4;
+/** 63 professional questions ÷ 7 domains — an even split. */
+const TARGET_PER_PROFESSIONAL_DOMAIN = 9;
 
 export interface ExamQuestion {
 	id: number;
@@ -77,7 +87,7 @@ function shuffle<T>(arr: readonly T[]): T[] {
 }
 
 /**
- * Builds a balanced 60-question exam set.
+ * Builds a balanced 60-question Foundations exam set.
  *
  * Tries to pull TARGET_PER_PAIR questions from each of the 15 valid
  * domain/scenario pairs. If some pairs have fewer than TARGET_PER_PAIR
@@ -85,7 +95,7 @@ function shuffle<T>(arr: readonly T[]): T[] {
  * (excluding already-selected IDs) so the total always reaches 60 (or
  * however many exist, if the bank is very sparse).
  */
-export function getExamQuestions(): ExamQuestion[] {
+function getFoundationsExamQuestions(): ExamQuestion[] {
 	const pool: ExamQuestion[] = [];
 	const usedIds = new Set<number>();
 
@@ -116,6 +126,51 @@ export function getExamQuestions(): ExamQuestion[] {
 	}
 
 	return shuffle(pool).slice(0, EXAM_QUESTION_COUNT);
+}
+
+/**
+ * Builds a balanced full Professional (CCAR-P) exam set. Professional has no
+ * scenario taxonomy, so balancing is by domain alone: TARGET_PER_PROFESSIONAL_DOMAIN
+ * questions from each of the 7 domains, topped up from the full professional-domain
+ * pool if any domain falls short, targeting EXAM_QUESTION_COUNT_BY_EXAM_TYPE.professional.
+ */
+function getProfessionalExamQuestions(): ExamQuestion[] {
+	const domains = domainsForExamType("professional");
+	const target = EXAM_QUESTION_COUNT_BY_EXAM_TYPE.professional;
+	const pool: ExamQuestion[] = [];
+	const usedIds = new Set<number>();
+
+	for (const domain of domains) {
+		const rows = getQuestionsByDomain(domain, TARGET_PER_PROFESSIONAL_DOMAIN);
+		for (const row of rows) {
+			if (!usedIds.has(row.id)) {
+				usedIds.add(row.id);
+				pool.push(toExamQuestion(row));
+			}
+		}
+	}
+
+	if (pool.length < target) {
+		const needed = target - pool.length;
+		const extras = getRandomQuestions(needed, [...usedIds], domains);
+		for (const row of extras) {
+			pool.push(toExamQuestion(row));
+		}
+	}
+
+	return shuffle(pool).slice(0, target);
+}
+
+/**
+ * Builds a balanced full exam set for the given certification. Defaults to
+ * Foundations for backward compatibility with existing callers.
+ */
+export function getExamQuestions(
+	examType: ExamType = "foundations",
+): ExamQuestion[] {
+	return examType === "professional"
+		? getProfessionalExamQuestions()
+		: getFoundationsExamQuestions();
 }
 
 /**

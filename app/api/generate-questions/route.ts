@@ -1,4 +1,5 @@
 import { connection } from "next/server";
+import { EXAM_TYPE_ENUM, type ExamType } from "@/db/schema";
 import { buildCombos } from "@/lib/exam-taxonomy";
 import {
 	type GenerationResult,
@@ -10,6 +11,13 @@ export const dynamic = "force-dynamic";
 
 const MAX_COUNT = 50;
 const BATCH_SIZE = 3;
+
+function parseExamType(raw: string | null): ExamType {
+	if (raw === null) return "foundations";
+	return (EXAM_TYPE_ENUM as readonly string[]).includes(raw)
+		? (raw as ExamType)
+		: "foundations";
+}
 
 function chunk<T>(arr: T[], size: number): T[][] {
 	const out: T[][] = [];
@@ -28,8 +36,9 @@ export async function GET(request: Request): Promise<Response> {
 		Number.isFinite(countParam) && countParam > 0
 			? Math.min(Math.floor(countParam), MAX_COUNT)
 			: 5;
+	const examType = parseExamType(url.searchParams.get("examType"));
 
-	const combos = buildCombos(count);
+	const combos = buildCombos(count, examType);
 	const batches = chunk(combos, BATCH_SIZE);
 	const results: GenerationResult[] = [];
 

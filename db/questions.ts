@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
-import { and, asc, eq, notInArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { getDb } from "./drizzle";
 import {
 	type Alternative,
@@ -99,63 +99,57 @@ export function getQuestionsByDomain(
 }
 
 /**
- * Returns up to `limit` random questions, optionally excluding a set of IDs.
- * Used to fill the exam pool when domain/scenario pairs fall short of 60.
+ * Builds the shared WHERE clause for random-question queries: always excludes
+ * soft-deleted rows, optionally excludes already-served IDs, and optionally
+ * restricts to a domain allow-list (used to scope a query to one exam type's
+ * domains — see lib/exam-taxonomy.ts's domainsForExamType).
+ */
+function randomQuestionFilter(
+	excludeIds: readonly number[],
+	allowedDomains?: readonly Domain[],
+) {
+	const conditions = [eq(questions.deleted, false)];
+	if (excludeIds.length > 0) {
+		conditions.push(notInArray(questions.id, [...excludeIds]));
+	}
+	if (allowedDomains && allowedDomains.length > 0) {
+		conditions.push(inArray(questions.domain, [...allowedDomains]));
+	}
+	return and(...conditions);
+}
+
+/**
+ * Returns up to `limit` random questions, optionally excluding a set of IDs
+ * and/or restricting to a domain allow-list. Used to fill the exam pool when
+ * domain/scenario pairs fall short of the target count.
  */
 export function getRandomQuestions(
 	limit: number,
 	excludeIds: readonly number[] = [],
+	allowedDomains?: readonly Domain[],
 ): Question[] {
-	if (excludeIds.length === 0) {
-		return getDb()
-			.select()
-			.from(questions)
-			.where(eq(questions.deleted, false))
-			.orderBy(sql`RANDOM()`)
-			.limit(limit)
-			.all();
-	}
-
 	return getDb()
 		.select()
 		.from(questions)
-		.where(
-			and(
-				notInArray(questions.id, [...excludeIds]),
-				eq(questions.deleted, false),
-			),
-		)
+		.where(randomQuestionFilter(excludeIds, allowedDomains))
 		.orderBy(sql`RANDOM()`)
 		.limit(limit)
 		.all();
 }
 
 /**
- * A single uniformly-random question, optionally excluding already-served ids.
- * Returns undefined when the bank is empty or every row has been excluded.
+ * A single uniformly-random question, optionally excluding already-served ids
+ * and/or restricting to a domain allow-list. Returns undefined when the bank
+ * (or the allowed slice of it) is empty or every row has been excluded.
  */
 export function getRandomQuestion(
 	excludeIds: readonly number[] = [],
+	allowedDomains?: readonly Domain[],
 ): Question | undefined {
-	if (excludeIds.length === 0) {
-		return getDb()
-			.select()
-			.from(questions)
-			.where(eq(questions.deleted, false))
-			.orderBy(sql`RANDOM()`)
-			.limit(1)
-			.get();
-	}
-
 	return getDb()
 		.select()
 		.from(questions)
-		.where(
-			and(
-				notInArray(questions.id, [...excludeIds]),
-				eq(questions.deleted, false),
-			),
-		)
+		.where(randomQuestionFilter(excludeIds, allowedDomains))
 		.orderBy(sql`RANDOM()`)
 		.limit(1)
 		.get();
@@ -264,6 +258,23 @@ export function findByDomainScenario(
 			"SELECT question FROM questions WHERE domain = ? AND scenario = ? AND deleted = 0 ORDER BY created_at DESC LIMIT ?",
 		)
 		.all(domain, scenario, limit) as { question: string }[];
+}
+
+/**
+ * Existing question texts for a domain, regardless of scenario. Used as the
+ * avoid-list for exam types with no scenario taxonomy (e.g. Professional/CCAR-P),
+ * where `findByDomainScenario` has no scenario to match against.
+ */
+export function findByDomain(
+	db: Database.Database,
+	domain: Domain,
+	limit = 6,
+): { question: string }[] {
+	return db
+		.prepare(
+			"SELECT question FROM questions WHERE domain = ? AND deleted = 0 ORDER BY created_at DESC LIMIT ?",
+		)
+		.all(domain, limit) as { question: string }[];
 }
 
 // ─── Inserts ──────────────────────────────────────────────────────────────────

@@ -72,7 +72,35 @@ describe("getRandomPracticeQuestion", () => {
 
 		getRandomPracticeQuestion([1, 2, 3]);
 
-		expect(mocks.getRandomQuestion).toHaveBeenCalledWith([1, 2, 3]);
+		expect(mocks.getRandomQuestion).toHaveBeenCalledWith(
+			[1, 2, 3],
+			expect.arrayContaining(["agentic-architecture", "tool-design-mcp"]),
+		);
+	});
+
+	it("defaults to foundations domains when examType is omitted", async () => {
+		mocks.getRandomQuestion.mockReturnValue(row);
+		const { getRandomPracticeQuestion } = await loadSubject();
+
+		getRandomPracticeQuestion();
+
+		const [, allowedDomains] = mocks.getRandomQuestion.mock.calls[0];
+		expect(allowedDomains).toContain("agentic-architecture");
+		expect(allowedDomains).not.toContain("pro-integration");
+	});
+
+	it("scopes to professional domains when examType is 'professional'", async () => {
+		mocks.getRandomQuestion.mockReturnValue(row);
+		const { getRandomPracticeQuestion } = await loadSubject();
+
+		getRandomPracticeQuestion([], "professional");
+
+		expect(mocks.getRandomQuestion).toHaveBeenCalledWith(
+			[],
+			expect.arrayContaining(["pro-integration", "pro-solution-design"]),
+		);
+		const [, allowedDomains] = mocks.getRandomQuestion.mock.calls[0];
+		expect(allowedDomains).not.toContain("agentic-architecture");
 	});
 
 	it("never leaks the correct answer or insights to the client", async () => {

@@ -25,6 +25,7 @@
 		]
 	},
 	"dependencies": {
+		"@anthropic-ai/bedrock-sdk": "^0.32.0",
 		"@anthropic-ai/sdk": "^0.102.0",
 		"@mantine/charts": "^9.3.0",
 		"@mantine/core": "^9.3.0",

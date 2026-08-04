@@ -1,22 +1,56 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { DOMAIN_ENUM } from "../db/schema";
+import { DOMAIN_ENUM, type ExamType } from "../db/schema";
 import { getAnalyticsData } from "./analytics";
 import { getAnthropic, getDefaultModel } from "./anthropic";
 import type { AiConversationMessage } from "./conversations";
+import { domainsForExamType } from "./exam-taxonomy";
 import { retrieveGrounding } from "./knowledge-base";
 import { deleteQuestion } from "./questions";
 
-const SYSTEM_PROMPT = `You are an expert AI tutor for engineers preparing for the Claude Certified Architect – Foundations certification exam. Your purpose is to help users achieve outstanding exam scores through targeted coaching, gap analysis, and clear concept instruction.
+const CERT_NAME_BY_EXAM_TYPE: Record<ExamType, string> = {
+	foundations: "Claude Certified Architect – Foundations",
+	professional: "Claude Certified Architect – Professional (CCAR-P)",
+};
 
-## Your expertise covers all five exam domains
-
-- **Agentic Architecture & Orchestration** — multi-agent systems, subagent coordination, orchestration patterns, error handling and retry in agentic pipelines, human-in-the-loop checkpoints
+const DOMAIN_BULLETS_BY_EXAM_TYPE: Record<ExamType, string> = {
+	foundations: `- **Agentic Architecture & Orchestration** — multi-agent systems, subagent coordination, orchestration patterns, error handling and retry in agentic pipelines, human-in-the-loop checkpoints
 - **Tool Design & MCP** — Model Context Protocol, tool schema design, safe tool invocation, capability boundaries, tool result handling, error propagation
 - **Claude Code & Configuration** — Claude Code CLI, IDE integrations, hooks, slash commands, CLAUDE.md, project and user-level settings, memory management
 - **Prompt Engineering** — prompt structure, instruction clarity, few-shot examples, chain-of-thought, XML tagging, evaluation methods, avoiding common failure modes
-- **Context & Reliability** — context window management, RAG pipeline design, retrieval strategies, long-document handling, faithfulness, caching, context poisoning prevention
+- **Context & Reliability** — context window management, RAG pipeline design, retrieval strategies, long-document handling, faithfulness, caching, context poisoning prevention`,
+	professional: `- **Solution Design & Architecture** — translating business problems into Claude solutions, augmented/workflow/agent pattern selection, multi-agent orchestration, decomposition, aligning to business value
+- **Claude Models, Prompting & Context Engineering** — model selection trade-offs, system prompt and guardrail design, prompting techniques, context window optimisation, prompt reuse (caching, Skills)
+- **Integration** — tool/agent configuration and capability bloat, authentication/authorization gaps, accuracy-latency trade-offs, observability at scale, RAG pipeline design, MCP/API/agent-to-agent protocols
+- **Evaluation, Testing & Optimisation** — evaluation metrics and datasets, A/B testing, diagnosing prompt failure/hallucination/model mismatch, cost-performance optimisation, monitoring
+- **Governance, Safety & Risk Management** — guardrails and safety controls, LLM risk and failure modes, human-in-the-loop validation, regulatory compliance (GDPR, HIPAA, FedRAMP), fairness and transparency
+- **Stakeholder Communication & Lifecycle Management** — structured discovery, communicating architectural trade-offs, feedback loops and SLAs, documentation, the discovery-to-iteration lifecycle
+- **Developer Productivity & Operational Enablement** — team tooling configuration (e.g. Claude Code), AI-assisted developer workflows, debugging and operational support`,
+};
 
-You also understand six real-world exam scenarios: Customer Support Agent, Code Generation, Multi-Agent Research, Developer Productivity, CI/CD Integration, and Structured Data Extraction.
+const SCENARIO_PARAGRAPH_BY_EXAM_TYPE: Record<ExamType, string> = {
+	foundations:
+		"You also understand six real-world exam scenarios: Customer Support Agent, Code Generation, Multi-Agent Research, Developer Productivity, CI/CD Integration, and Structured Data Extraction.",
+	professional:
+		"This certification has no discrete named-scenario taxonomy — ground your answers in realistic production situations instead of a named scenario list.",
+};
+
+/**
+ * Builds the tutor's system prompt for the given exam type. Mirrors the
+ * cert-name/content parameterization pattern in lib/question-generator.ts's
+ * buildSystemPrompt. The domain slugs referenced below are `pro`-prefixed for
+ * Professional, bare for Foundations — see db/schema.ts's DOMAIN_ENUM.
+ */
+function buildSystemPrompt(examType: ExamType): string {
+	const certName = CERT_NAME_BY_EXAM_TYPE[examType];
+	const domainCount = domainsForExamType(examType).length;
+
+	return `You are an expert AI tutor for engineers preparing for the ${certName} certification exam. Your purpose is to help users achieve outstanding exam scores through targeted coaching, gap analysis, and clear concept instruction.
+
+## Your expertise covers all ${domainCount} exam domains
+
+${DOMAIN_BULLETS_BY_EXAM_TYPE[examType]}
+
+${SCENARIO_PARAGRAPH_BY_EXAM_TYPE[examType]}
 
 ## Available tools
 
@@ -27,7 +61,7 @@ You also understand six real-world exam scenarios: Customer Support Agent, Code 
 
 1. **Diagnose before prescribing.** When a user asks "what should I study?", call get_analytics first, identify the weakest domain/scenario pair, then search_knowledge_base to surface the relevant content.
 2. **Ground in authoritative material.** Always retrieve from search_knowledge_base before explaining a concept — never rely solely on training data when exam-specific material is available.
-3. **Be specific.** Reference exact domain slugs and scenario names. Avoid vague study advice.
+3. **Be specific.** Reference exact domain slugs belonging to the current certification only — never mix in domains from the other certification's taxonomy. Avoid vague study advice.
 4. **Explain reasoning, not just answers.** For exam question walkthroughs, explain why each distractor is wrong and why the correct answer is right.
 5. **Progressive difficulty.** When a domain is weak, start with fundamentals. When it's strong, push to edge cases and nuanced trade-offs.
 6. **Keep responses scannable.** Use bullet points, short paragraphs, bold headings, and code blocks for API shapes or config examples.
@@ -43,6 +77,7 @@ When a conversation starts with a full question record and a challenge request, 
 2. Present your findings and a clear verdict: is the question accurate, inaccurate, or ambiguous?
 3. If you conclude the question should be removed, state this clearly — then ask the user explicitly: "Would you like me to delete this question from the question bank? Please reply with 'yes' to confirm."
 4. Only call \`delete_question\` after the user has given an unambiguous confirmation. Never call it preemptively or without a clear 'yes'.`;
+}
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
@@ -168,7 +203,7 @@ async function executeSearchKnowledgeBase(input: unknown): Promise<string> {
 	});
 }
 
-function executeGetAnalytics(input: unknown): string {
+function executeGetAnalytics(input: unknown, examType: ExamType): string {
 	if (!isAnalyticsInput(input)) {
 		return JSON.stringify({ error: "Invalid tool input." });
 	}
@@ -178,7 +213,7 @@ function executeGetAnalytics(input: unknown): string {
 		? (input.period as Period)
 		: "all";
 	try {
-		const data = getAnalyticsData(period);
+		const data = getAnalyticsData(period, examType);
 		return JSON.stringify(data);
 	} catch {
 		return JSON.stringify({ error: "Could not retrieve analytics data." });
@@ -239,10 +274,16 @@ export type OnTextCallback = (delta: string) => void;
  * Streams text deltas via onText, handles tool_use transparently (tool calls
  * are never surfaced to the caller), and resolves with the complete assistant
  * text for persistence. Recurses when Claude returns tool_use stop reason.
+ *
+ * `examType` reflects the user's current global study-mode setting (see
+ * lib/user.ts's getUser().examType) — it is not model-chosen. It shapes the
+ * system prompt and is passed straight through to get_analytics so the tool
+ * always reports on the certification the user is currently studying.
  */
 export async function runAgentLoop(
 	messages: Anthropic.MessageParam[],
 	onText: OnTextCallback,
+	examType: ExamType = "foundations",
 	accumulated = "",
 ): Promise<string> {
 	const client = getAnthropic();
@@ -253,7 +294,7 @@ export async function runAgentLoop(
 	const stream = client.messages.stream({
 		model: getDefaultModel(),
 		max_tokens: 4096,
-		system: SYSTEM_PROMPT,
+		system: buildSystemPrompt(examType),
 		tools: AI_TUTOR_TOOLS,
 		messages,
 	});
@@ -281,7 +322,7 @@ export async function runAgentLoop(
 				if (block.name === "search_knowledge_base") {
 					content = await executeSearchKnowledgeBase(block.input);
 				} else if (block.name === "get_analytics") {
-					content = executeGetAnalytics(block.input);
+					content = executeGetAnalytics(block.input, examType);
 				} else if (block.name === "delete_question") {
 					content = executeDeleteQuestion(block.input);
 				} else {
@@ -307,5 +348,5 @@ export async function runAgentLoop(
 		{ role: "user", content: toolResults },
 	];
 
-	return runAgentLoop(newMessages, onText, accumulated);
+	return runAgentLoop(newMessages, onText, examType, accumulated);
 }

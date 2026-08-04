@@ -1,8 +1,10 @@
+import { eq } from "drizzle-orm";
 import { getDb } from "./drizzle";
 import {
 	aiConversationMessages,
 	aiConversations,
 	answers,
+	type ExamType,
 	examSimulations,
 	type User,
 	users,
@@ -20,6 +22,11 @@ export function createUser(name: string): User {
 	}
 
 	return user;
+}
+
+/** Updates the given user's global exam-type ("which certification am I studying for") setting. */
+export function updateUserExamType(id: number, examType: ExamType): void {
+	getDb().update(users).set({ examType }).where(eq(users.id, id)).run();
 }
 
 /** Wipes all user progress. Deletes in FK order to avoid constraint violations. */

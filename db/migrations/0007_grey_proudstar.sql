@@ -1,0 +1,1 @@
+ALTER TABLE `users` ADD `exam_type` text DEFAULT 'foundations' NOT NULL;

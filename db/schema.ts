@@ -12,10 +12,28 @@
 import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-/** A local user of the simulator. Single-machine, no auth — see DATABASE.md. */
+/**
+ * Which certification a domain slug (or a user's current study mode) belongs
+ * to. Foundations domains are bare slugs; Professional (CCAR-P) domains are
+ * `pro-`-prefixed so the exam a row belongs to is visible at a glance in
+ * exports/DB rows without cross-referencing lib/exam-taxonomy.ts's
+ * DOMAIN_EXAM_TYPE map (the actual source of truth). Declared here, ahead of
+ * `users`, since the `users` table references it directly.
+ */
+export const EXAM_TYPE_ENUM = ["foundations", "professional"] as const;
+
+/**
+ * A local user of the simulator. Single-machine, no auth — see DATABASE.md.
+ * `examType` is the global "which certification am I studying for" toggle —
+ * read via lib/user.ts's getUser() throughout the app, set via
+ * setExamTypeAction (app/actions.ts).
+ */
 export const users = sqliteTable("users", {
 	id: integer("id").primaryKey({ autoIncrement: true }),
 	name: text("name").notNull(),
+	examType: text("exam_type", { enum: EXAM_TYPE_ENUM })
+		.notNull()
+		.default("foundations"),
 	createdAt: integer("created_at", { mode: "timestamp" })
 		.notNull()
 		.default(sql`(unixepoch())`),
@@ -25,16 +43,28 @@ export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 
 // ─── Question enums ───────────────────────────────────────────────────────────
-// Values derived from db/corpus/exam-guide.md.
+// Values derived from db/corpus/exam-guide.md (Foundations) and
+// db/corpus/arch-pro-exam-guide.md (Professional / CCAR-P). See
+// lib/exam-taxonomy.ts for the domain → exam-type, heading, and KB-source maps.
 
 export const DIFFICULTY_ENUM = ["easy", "medium", "hard"] as const;
 export const ALTERNATIVE_ENUM = ["a", "b", "c", "d", "e"] as const;
+
 export const DOMAIN_ENUM = [
+	// Foundations
 	"agentic-architecture",
 	"tool-design-mcp",
 	"claude-code-config",
 	"prompt-engineering",
 	"context-reliability",
+	// Professional (CCAR-P)
+	"pro-solution-design",
+	"pro-model-prompting-context",
+	"pro-integration",
+	"pro-evaluation-optimisation",
+	"pro-governance-safety-risk",
+	"pro-stakeholder-lifecycle",
+	"pro-developer-enablement",
 ] as const;
 export const SCENARIO_ENUM = [
 	"customer-support-agent",
@@ -47,6 +77,7 @@ export const SCENARIO_ENUM = [
 
 export type Difficulty = (typeof DIFFICULTY_ENUM)[number];
 export type Alternative = (typeof ALTERNATIVE_ENUM)[number];
+export type ExamType = (typeof EXAM_TYPE_ENUM)[number];
 export type Domain = (typeof DOMAIN_ENUM)[number];
 export type Scenario = (typeof SCENARIO_ENUM)[number];
 

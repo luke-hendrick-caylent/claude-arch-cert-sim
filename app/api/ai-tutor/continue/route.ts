@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import { messagesToParams, runAgentLoop } from "@/lib/ai-tutor";
 import { addMessage, getMessages } from "@/lib/conversations";
+import { getUser } from "@/lib/user";
 
 export const dynamic = "force-dynamic";
 
@@ -44,9 +45,14 @@ export async function POST(request: Request): Promise<Response> {
 				const history = getMessages(conversationId);
 				const params = messagesToParams(history);
 
-				const fullText = await runAgentLoop(params, (delta) => {
-					send(JSON.stringify({ type: "text", delta }));
-				});
+				const examType = getUser()?.examType ?? "foundations";
+				const fullText = await runAgentLoop(
+					params,
+					(delta) => {
+						send(JSON.stringify({ type: "text", delta }));
+					},
+					examType,
+				);
 
 				addMessage(conversationId, "assistant", fullText);
 
